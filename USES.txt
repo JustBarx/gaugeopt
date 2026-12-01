@@ -1,0 +1,22 @@
+WHEN TO USE THIS (AND WHEN NOT TO)
+
+Use this when you are storing Adam or Muon optimizer states in low precision
+(FP8, INT8, or FP4) to save VRAM, and your gradients swing wildly in magnitude
+across training or across layers.
+
+You actually need this when:
+1. Custom Low-Bit Optimizer Kernels: You want per-block dynamic rescaling for
+   FP8/FP4 momentum and variance states without silently breaking the EMA
+   recurrence or Adam's epsilon term.
+2. Training Runs with Extreme Dynamic Range: Early warmup spikes, tiny
+   late-stage gradients, or mixed-scale layers where naive low-bit states
+   underflow to zero or clip.
+3. Exact Reference Checking: You are writing a quantized optimizer and want a
+   bit-exact FP64 gauge-transport reference to verify your rescaling math.
+
+Do NOT use this when:
+- You have plenty of VRAM and can just run FP32 optimizer states (this saves
+  memory, it does not magically improve FP32 convergence).
+- You just want off-the-shelf 8-bit Adam in production right now (use
+  bitsandbytes unless you specifically need exact recurrence transport or
+  low-bit Muon).
