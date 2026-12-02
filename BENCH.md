@@ -35,12 +35,14 @@
 
 | Variant | Transport | Real State VRAM (MB) | Step Time (ms) | Val Loss (`start -> end`) |
 |---|---|---:|---:|---|
-| AdamW (PyTorch `bf16` states) | `True` | 479.9 | 70.8 | 10.899 -> 5.865 |
-| **GaugeAdamW (Triton FP8)** | `True` | **245.6** | **57.7** | **10.899 -> 5.819** |
+| AdamW (PyTorch `fused=True`, `bf16` states) | `True` | 480.0 | 59.9 | 10.899 -> 5.891 |
+| AdamW (PyTorch `foreach=True`, `bf16` states) | `True` | 485.7 | 72.0 | 10.899 -> 5.865 |
+| `bitsandbytes Adam8bit` | `True` | 251.0 | 67.8 | 10.899 -> 5.871 |
+| **GaugeAdamW (Triton FP8)** | `True` | **245.5** | **59.7** | **10.899 -> 5.819** |
 | GaugeAdamW (Triton FP8, no-transport) | `False` | 247.7 | 57.6 | 10.899 -> 8.948 |
-| GaugeAdamW (PyTorch INT8) | `True` | 955.8 | 169.2 | 10.899 -> 5.886 |
-| GaugeAdamW (PyTorch FP4) | `True` | 950.2 | 369.5 | 10.899 -> 6.367 |
-| GaugeMuon (FP32) | `True` | 622.9 | 154.8 | 10.899 -> 5.134 |
+| GaugeAdamW (PyTorch INT8, simulated) | `True` | 955.8 | 169.2 | 10.899 -> 5.886 |
+| GaugeAdamW (PyTorch FP4, simulated) | `True` | 950.2 | 369.5 | 10.899 -> 6.367 |
+| GaugeMuon (PyTorch FP32, unfused momentum) | `True` | 622.9 | 154.8 | 10.899 -> 5.134 |
 | **GaugeMuon (Triton FP8 row)** | `True` | **166.2** | **111.8** | **10.899 -> 5.139** |
 | GaugeMuon (Triton FP8 row, no-transport) | `False` | 162.8 | 111.5 | 10.899 -> 10.794 |
 
@@ -52,13 +54,15 @@
 
 | Variant | Real State VRAM (MB) | Step Time (ms) | Val Loss (`start -> end`) |
 |---|---:|---:|---|
-| PyTorch `AdamW` | 480.1 | 69.3 | 10.899 -> 6.339 |
-| `bitsandbytes Adam8bit` | **245.1** | 64.8 | **10.899 -> 6.300** |
-| **GaugeAdamW FP8 (Triton, `transport=True`)** | **245.3** | **56.5** | 10.899 -> 6.389 |
+| PyTorch `AdamW (fused=True)` | 480.2 | 58.2 | 10.899 -> 6.338 |
+| PyTorch `AdamW (foreach=True)` | 481.3 | 70.0 | 10.899 -> 6.339 |
+| `bitsandbytes Adam8bit` | 247.0 | 65.7 | **10.899 -> 6.300** |
+| **GaugeAdamW FP8 (Triton, `transport=True`)** | **246.1** | **57.9** | 10.899 -> 6.389 |
 | GaugeAdamW FP8 (Triton, `transport=False`) | 244.8 | 56.7 | 10.899 -> 10.354 |
 
 ### Honest Takeaways
-- **Real CUDA speed & memory wins with Triton:** `GaugeAdamW (Triton FP8)` stores native `torch.float8_e4m3fn` states (`245.6 MB` real VRAM — matching `bitsandbytes` `245.1 MB` and `~2x` smaller than `bf16` AdamW / `~4x` smaller than `fp32` AdamW) and runs **faster** (`56.5–57.7 ms/step`) than both PyTorch AdamW (`69.3–70.8 ms`) and `bitsandbytes Adam8bit` (`64.8 ms`). `GaugeMuon (Triton FP8 row)` cuts state VRAM to **`166.2 MB`** (`3.75x` smaller than FP32 Muon) and speeds up steps (`111.8 ms` vs `154.8 ms`) while matching FP32 val loss (`5.139` vs `5.134`).
+- **Speed & VRAM parity with `fused=True` AdamW (and faster than `bitsandbytes`):** `GaugeAdamW (Triton FP8)` stores native `torch.float8_e4m3fn` states (`245.5 MB` real VRAM — half of `bf16` AdamW and `~4x` smaller than `fp32` AdamW) while matching PyTorch `AdamW (fused=True)` step time (`59.7 ms` vs `59.9 ms` clean; `57.9 ms` vs `58.2 ms` spiky) and beating `bitsandbytes Adam8bit` (`65.7–67.8 ms`).
+- **Muon baseline attribution:** `GaugeMuon (FP32)` runs unfused PyTorch ops for its momentum update before `newton_schulz_5`, whereas `GaugeMuon (Triton FP8 row)` uses our fused Triton kernel; the `154.8 ms -> 111.8 ms` speedup comes from **both kernel fusion and 4× lower HBM state traffic**, at `166.2 MB` state VRAM (`3.75x` smaller than FP32 Muon) and matching val loss (`5.139` vs `5.134`).
+- **Blunt `bitsandbytes` comparison:** `GaugeAdamW (Triton FP8)` won on speed (`57.9 ms` vs `65.7 ms` spiky; `59.7 ms` vs `67.8 ms` clean) at matching VRAM, `bitsandbytes Adam8bit` edged it slightly on 50×-spike val loss (`6.300` vs `6.389`) via its non-linear quantile codebook, and `GaugeOpt` also covers `Muon` where `bitsandbytes` doesn't.
 - **Optimizer-state savings vs total VRAM:** On mixed-precision training (`bf16` weights + `bf16` grads + `fp32` master copy + optimizer states), swapping Adam's FP32 `m, v` (`8 bytes/param`) to FP8 (`2 bytes/param`) cuts total model-state memory from `16 -> 10 bytes/param` (`~37.5%`) before activations.
-- **Spiky-gradient comparison vs `bitsandbytes`:** `bitsandbytes Adam8bit` achieved slightly lower final val loss on the 50x-spiky run (`6.300` vs `6.389`), while `GaugeAdamW FP8` was faster (`56.5 ms` vs `64.8 ms`) and `transport=True` (`6.389`) decisively prevented the `transport=False` collapse (`10.354`).
 - **PyTorch INT8 / FP4 paths remain simulated:** `INT8` and `FP4` currently run unfused PyTorch cast-dequant (`~950 MB` state, `169–370 ms/step`) as math references rather than packed CUDA kernels.

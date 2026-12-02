@@ -196,7 +196,7 @@ def run_nanogpt_benchmark() -> None:
     del probe
 
     runs = [
-        ("AdamW (PyTorch FP32)", "torch_fp32", True, 6e-4),
+        ("AdamW (PyTorch fused=True)", "torch_fp32", True, 6e-4),
         ("GaugeAdamW (Triton FP8)", "fp8", True, 6e-4),
         ("GaugeAdamW (Triton FP8, no-transport)", "fp8", False, 6e-4),
         ("GaugeAdamW (PyTorch INT8)", "int8", True, 6e-4),
@@ -217,7 +217,7 @@ def run_nanogpt_benchmark() -> None:
         torch.cuda.reset_peak_memory_stats()
         model = NanoGPT124M().to(device=device, dtype=torch.bfloat16)
         if kind == "torch_fp32":
-            opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
+            opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01, fused=True)
             prec = "fp32"
         elif kind.startswith("muon_"):
             prec = kind.split("_")[1]
@@ -289,7 +289,7 @@ def run_bitsandbytes_spiky_benchmark() -> None:
     spike_steps = {20, 50, 80}
 
     runs = [
-        ("AdamW FP32", "fp32", 1e-3),
+        ("AdamW (PyTorch fused=True)", "fp32", 1e-3),
         ("bitsandbytes Adam8bit", "bnb", 1e-3),
         ("GaugeAdamW FP8 (Triton, transport=True)", "gauge_fp8", 1e-3),
         ("GaugeAdamW FP8 (Triton, transport=False)", "naive_fp8", 1e-3),
@@ -305,7 +305,7 @@ def run_bitsandbytes_spiky_benchmark() -> None:
         torch.cuda.empty_cache()
         model = NanoGPT124M().to(device=device, dtype=torch.bfloat16)
         if kind == "fp32":
-            opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
+            opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01, fused=True)
         elif kind == "bnb":
             opt = bnb.optim.Adam8bit(model.parameters(), lr=lr, weight_decay=0.01)
         elif kind == "gauge_fp8":
