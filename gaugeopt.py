@@ -29,27 +29,42 @@ def _quant_max(precision: PrecisionMode) -> float:
     return 1.0
 
 
-def quantize_dequantize(x: torch.Tensor, precision: PrecisionMode) -> torch.Tensor:
+def _quant_min_pos(precision: PrecisionMode) -> float:
+    """Smallest positive representable magnitude for low-bit formats (prevents 0-division in Adam r_bar)."""
+    if precision == "fp8":
+        return 2.0**-9  # E4M3FN smallest subnormal
+    if precision == "int8":
+        return 1.0
+    if precision == "fp4":
+        return 0.5  # E2M1 smallest positive
+    return 0.0
+
+
+def quantize_dequantize(x: torch.Tensor, precision: PrecisionMode, positive_floor: bool = False) -> torch.Tensor:
     """Simulate/apply low-precision storage on already-normalized state tensor x."""
     if precision == "fp32":
         return x
     if precision == "int8":
-        q = torch.clamp(torch.round(x), -127.0, 127.0)
-        return q.to(x.dtype)
-    if precision == "fp8":
+        q = torch.clamp(torch.round(x), -127.0, 127.0).to(x.dtype)
+    elif precision == "fp8":
         if hasattr(torch, "float8_e4m3fn"):
-            # Cast to float8_e4m3fn and back; clamp to finite E4M3 range first
             clamped = torch.clamp(x, -448.0, 448.0)
-            return clamped.to(torch.float8_e4m3fn).to(x.dtype)
-        # Fallback software E4M3-like clamp if float8 dtype unavailable
-        return torch.clamp(x, -448.0, 448.0)
-    if precision == "fp4":
+            q = clamped.to(torch.float8_e4m3fn).to(x.dtype)
+        else:
+            q = torch.clamp(x, -448.0, 448.0)
+    elif precision == "fp4":
         sign = torch.sign(x)
         ax = torch.abs(x).clamp(max=6.0)
         levels = torch.tensor(_FP4_MAGS, device=x.device, dtype=x.dtype)
         idx = torch.argmin(torch.abs(ax.unsqueeze(-1) - levels), dim=-1)
-        return sign * levels[idx]
-    raise ValueError(f"Unsupported precision: {precision}")
+        q = sign * levels[idx]
+    else:
+        raise ValueError(f"Unsupported precision: {precision}")
+
+    if positive_floor:
+        qmin = _quant_min_pos(precision)
+        q = torch.where(x > 0, torch.clamp(q, min=qmin), q)
+    return q
 
 
 def state_bytes_per_elem(precision: PrecisionMode) -> float:
@@ -215,7 +230,7 @@ class GaugeAdamW(Optimizer):
                     r_bar = torch.sqrt(torch.clamp(r_sq, min=0.0))
 
                 m_bar = quantize_dequantize(m_bar, precision)
-                r_bar = quantize_dequantize(r_bar, precision).clamp(min=0.0)
+                r_bar = quantize_dequantize(r_bar, precision, positive_floor=True).clamp(min=0.0)
 
                 st["m_bar"] = m_bar
                 st["r_bar"] = r_bar
@@ -375,7 +390,7 @@ class GaugeMuon(Optimizer):
                         m_bar = beta1 * m_prev + (1.0 - beta1) * (g_work / a_t)
                         r_bar = torch.sqrt(torch.clamp(beta2 * (r_prev ** 2) + (1.0 - beta2) * ((g_work / b_t) ** 2), min=0.0))
                     m_bar = quantize_dequantize(m_bar, precision)
-                    r_bar = quantize_dequantize(r_bar, precision).clamp(min=0.0)
+                    r_bar = quantize_dequantize(r_bar, precision, positive_floor=True).clamp(min=0.0)
                     st["m_bar"], st["r_bar"], st["a"], st["b"] = m_bar, r_bar, a_t, b_t
                     m_true = (m_bar * a_t) / (1.0 - beta1**t)
                     r_true = (r_bar * b_t) / math.sqrt(1.0 - beta2**t)

@@ -206,7 +206,11 @@ def run_nanogpt_benchmark() -> None:
         ("GaugeAdamW", "fp8", False, 6e-4),
         ("GaugeAdamW", "int8", True, 6e-4),
         ("GaugeAdamW", "fp4", True, 6e-4),
+        ("GaugeMuon", "fp32", True, 2e-3),
         ("GaugeMuon", "fp8", True, 2e-3),
+        ("GaugeMuon", "fp8", False, 2e-3),
+        ("GaugeMuon", "int8", True, 2e-3),
+        ("GaugeMuon", "fp4", True, 2e-3),
     ]
 
     for cls_name, prec, transport, lr in runs:

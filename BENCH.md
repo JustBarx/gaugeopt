@@ -20,29 +20,33 @@ Reproducible results from [`test_gaugeopt.py`](test_gaugeopt.py) and [`test_benc
 |---|---|---|---:|---:|
 | GaugeAdamW | FP8 | `True` | **0.9946** | **0.2995** |
 | GaugeAdamW | FP8 | `False` | 0.3315 | 1.0183 |
-| GaugeAdamW | INT8 | `True` | 0.9894 | 12583.7123 |
-| GaugeAdamW | INT8 | `False` | 0.2423 | 8717.0598 |
-| GaugeAdamW | FP4 | `True` | 0.9109 | 792961.1782 |
-| GaugeAdamW | FP4 | `False` | 0.0319 | 502995527987419.6250 |
+| GaugeAdamW | INT8 | `True` | **0.9959** | **0.0639** |
+| GaugeAdamW | INT8 | `False` | 0.2530 | 0.9898 |
+| GaugeAdamW | FP4 | `True` | 0.9388 | 423.2909 |
+| GaugeAdamW | FP4 | `False` | 0.0529 | 499372006761906.5625 |
 | GaugeMuon | FP8 | `True` | **0.9745** | **0.2097** |
 | GaugeMuon | FP8 | `False` | 0.5176 | 0.9385 |
 
 ---
 
-## 3. NanoGPT-124M Streaming Benchmark (`NVIDIA L4`, `123.78M` params)
+## 3. NanoGPT-124M Apples-to-Apples Streaming Benchmark (`NVIDIA L4`, `123.78M` params)
 
-120 steps x `2,048` tokens (`batch=8, seq=256`, `bfloat16`, TinyShakespeare GPT-2 BPE stream):
+120 steps x `2,048` tokens (`batch=8, seq=256`, `bfloat16`, TinyShakespeare GPT-2 BPE stream, identical init/seed/data order):
 
 | Variant | Precision | Transport | State VRAM (MB) | Step Time (ms) | Val Loss (start -> end) |
 |---|---|---|---:|---:|---|
-| GaugeAdamW | FP32 | `True` | 945.4 | 107.7 | 10.899 -> 5.899 |
-| GaugeAdamW | FP8 | `True` | **237.1** | 166.0 | **10.899 -> 5.896** |
-| GaugeAdamW | FP8 | `False` | 237.1 | 160.6 | 10.899 -> 184.069 |
-| GaugeAdamW | INT8 | `True` | 237.1 | 162.6 | 10.899 -> 3487.742 |
-| GaugeAdamW | FP4 | `True` | 119.1 | 363.3 | 10.899 -> 272677750.000 |
-| GaugeMuon | FP8 | `True` | **155.1** | 206.4 | **10.899 -> 5.159** |
+| GaugeAdamW | FP32 | `True` | 945.4 | 107.6 | 10.899 -> 5.899 |
+| GaugeAdamW | FP8 | `True` | **237.1** | 171.3 | **10.899 -> 5.830** |
+| GaugeAdamW | FP8 | `False` | 237.1 | 167.3 | 10.899 -> 11.252 |
+| GaugeAdamW | INT8 | `True` | **237.1** | 167.9 | **10.899 -> 5.928** |
+| GaugeAdamW | FP4 | `True` | **119.1** | 369.9 | 10.899 -> 6.185 |
+| GaugeMuon | FP32 | `True` | 620.4 | 154.9 | 10.899 -> 5.139 |
+| GaugeMuon | FP8 | `True` | **155.1** | 210.1 | **10.899 -> 5.152** |
+| GaugeMuon | FP8 | `False` | 155.1 | 206.4 | 10.899 -> 7.434 |
+| GaugeMuon | INT8 | `True` | **155.1** | 206.5 | 10.899 -> 5.435 |
+| GaugeMuon | FP4 | `True` | **77.5** | 342.0 | 10.899 -> 8.101 |
 
 ### Honest Takeaways
-- **FP8 works cleanly:** `GaugeAdamW FP8` matches `FP32` validation loss (`5.896` vs `5.899`) at **4x lower optimizer state VRAM** (`237.1 MB` vs `945.4 MB`), while naive dynamic FP8 without recurrence transport diverges (`184.069`). `GaugeMuon FP8` hits `5.159` at `155.1 MB` state VRAM (`6.1x` smaller than FP32 AdamW).
-- **Why uniform INT8/FP4 blew up on AdamW:** Even with linear $\sqrt{v_t}$ scaling, uniform INT8 (`1/127`) and FP4 (`0.5/6.0`) round small-magnitude elements' `r_bar` down to `0.0`, causing `m / (0 + eps)` (`1e8`) spikes. INT8/FP4 AdamW needs non-zero denominator flooring or nonlinear/log quantization (unlike FP8 E4M3, whose subnormals span `~2.3e5x`).
-- **Step time overhead:** Because this pure-PyTorch reference runs cast/dequant simulation instead of fused CUDA/Triton kernels, `FP8` adds ~58 ms/step over native `FP32`.
+- **Gauge transport is essential for dynamic FP8:** `GaugeAdamW FP8` (`5.830` at `237.1 MB`) and `GaugeMuon FP8` (`5.152` at `155.1 MB`) match their `FP32` baselines (`5.899` and `5.139`) at **4x lower state VRAM** (`6.1x` for FP8 Muon vs FP32 AdamW), while `transport=False` breaks (`11.252` and `7.434`).
+- **Storing $\sqrt{v_t}$ with positive floor works at 8-bit and stabilizes 4-bit:** `GaugeAdamW INT8` reaches `5.928` (within `0.029` of `FP32`) and `FP4` converges cleanly to `6.185` (`8x` state reduction), though 4-bit Muon (`8.101`) loses meaningful convergence vs FP32 (`5.139`).
+- **Step time overhead:** Because this pure-PyTorch reference runs cast/dequant simulation instead of fused CUDA/Triton kernels, simulated `FP8`/`INT8` adds ~55–64 ms/step over native `FP32`.
