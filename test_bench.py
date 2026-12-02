@@ -251,6 +251,69 @@ def run_nanogpt_benchmark() -> None:
         del model, opt
 
 
+def run_bitsandbytes_spiky_benchmark() -> None:
+    if not torch.cuda.is_available():
+        return
+    try:
+        import bitsandbytes as bnb
+    except Exception:
+        print("## 3. Spiky-Gradient NanoGPT-124M vs bitsandbytes (`Adam8bit`)")
+        print("bitsandbytes not installed; skipping.")
+        return
+
+    device = "cuda"
+    train_stream, val_stream = load_token_stream()
+    steps = 120
+    batch_size = 8
+    seq_len = 256
+    spike_steps = {20, 50, 80}
+
+    print("## 3. Spiky-Gradient Warmup-Free NanoGPT-124M vs bitsandbytes (120 steps, 50x spikes at steps 20/50/80)")
+    print()
+    print("| Variant | Step Time (ms) | Val Loss (start -> end) |")
+    print("|---|---:|---|")
+
+    runs = [
+        ("AdamW FP32", "fp32", 1e-3),
+        ("bitsandbytes Adam8bit", "bnb", 1e-3),
+        ("GaugeAdamW FP8 (transport=True)", "gauge_fp8", 1e-3),
+        ("GaugeAdamW FP8 (transport=False)", "naive_fp8", 1e-3),
+    ]
+
+    for label, kind, lr in runs:
+        torch.manual_seed(123)
+        torch.cuda.empty_cache()
+        model = NanoGPT124M().to(device=device, dtype=torch.bfloat16)
+        if kind == "fp32":
+            opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
+        elif kind == "bnb":
+            opt = bnb.optim.Adam8bit(model.parameters(), lr=lr, weight_decay=0.01)
+        elif kind == "gauge_fp8":
+            opt = GaugeAdamW(model.parameters(), lr=lr, weight_decay=0.01, precision="fp8", transport=True)
+        else:
+            opt = GaugeAdamW(model.parameters(), lr=lr, weight_decay=0.01, precision="fp8", transport=False)
+
+        val_start = eval_val_loss(model, val_stream, batch_size, seq_len, device)
+        torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        for s in range(steps):
+            x, y = get_batch(train_stream, batch_size, seq_len, device, 100 + s)
+            opt.zero_grad(set_to_none=True)
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                _, loss = model(x, y)
+            if s in spike_steps:
+                (loss * 50.0).backward()
+            else:
+                loss.backward()
+            opt.step()
+        torch.cuda.synchronize()
+        ms_per_step = (time.perf_counter() - t0) * 1000.0 / steps
+        val_end = eval_val_loss(model, val_stream, batch_size, seq_len, device)
+        print(f"| {label} | {ms_per_step:.1f} | {val_start:.3f} -> {val_end:.3f} |")
+        del model, opt
+
+
 if __name__ == "__main__":
     run_synthetic_stress()
     run_nanogpt_benchmark()
+    run_bitsandbytes_spiky_benchmark()

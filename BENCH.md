@@ -49,6 +49,23 @@ Reproducible results from [`test_gaugeopt.py`](test_gaugeopt.py) and [`test_benc
 | GaugeMuon | FP4 | `True` | **77.5** | 342.0 | 10.899 -> 8.101 |
 
 ### Honest Takeaways
+- **Optimizer-state savings vs total VRAM:** Moving Adam's $m$ and $v$ from FP32 (`8 bytes/param`) to FP8 (`2 bytes/param`) cuts **optimizer state** by `4x` (`945.4 MB -> 237.1 MB` on 124M, or `~56 GB -> ~14 GB` on a 7B model). Accounting for full mixed-precision model state (`bf16` weights + `bf16` grads + `fp32` master copy + optimizer states = `16 -> 10 bytes/param`), total model-state VRAM drops by **`~37.5%`** before activations.
 - **Gauge transport is essential for dynamic FP8:** `GaugeAdamW FP8` (`5.830` at `237.1 MB`) and `GaugeMuon FP8` (`5.152` at `155.1 MB`) match their `FP32` baselines (`5.899` and `5.139`) at **4x lower state VRAM** (`6.1x` for FP8 Muon vs FP32 AdamW), while `transport=False` breaks (`11.252` and `7.434`).
 - **Storing $\sqrt{v_t}$ with positive floor works at 8-bit and stabilizes 4-bit:** `GaugeAdamW INT8` reaches `5.928` (within `0.029` of `FP32`) and `FP4` converges cleanly to `6.185` (`8x` state reduction), though 4-bit Muon (`8.101`) loses meaningful convergence vs FP32 (`5.139`).
 - **Step time overhead:** Because this pure-PyTorch reference runs cast/dequant simulation instead of fused CUDA/Triton kernels, simulated `FP8`/`INT8` adds ~55–64 ms/step over native `FP32`.
+
+---
+
+## 4. Spiky-Gradient Warmup-Free NanoGPT-124M vs `bitsandbytes` (`NVIDIA L4`)
+
+120 steps (`lr=1e-3`, warmup-free) with **50x gradient spikes** injected at steps `20, 50, 80`:
+
+| Variant | Step Time (ms) | Val Loss (start -> end) |
+|---|---:|---|
+| PyTorch `AdamW` (FP32) | 69.0 | 10.899 -> 6.435 |
+| `bitsandbytes Adam8bit` | **63.3** | **10.899 -> 6.330** |
+| `GaugeAdamW FP8 (transport=True)` | 171.6 | 10.899 -> 6.483 |
+| `GaugeAdamW FP8 (transport=False)` | 166.3 | 10.899 -> 8.306 |
+
+- **`bitsandbytes Adam8bit` wins on both speed (`63.3 ms`) and spiky-gradient loss (`6.330`):** Its fused CUDA kernel + dynamic-tree 8-bit quantization outperforms our unfused PyTorch FP8 simulation on AdamW.
+- **What this benchmark still proves:** Inside dynamic-scaled FP8, `transport=True` (`6.483`) beats `transport=False` (`8.306`) cleanly, and `GaugeOpt` remains the reference for exact recurrence transport + **low-bit Muon** (`bitsandbytes` has no Muon).
