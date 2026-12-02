@@ -4,7 +4,7 @@ import unittest
 
 import torch
 
-from gaugeopt import GaugeAdamW, GaugeMuon, newton_schulz_5
+from gaugeopt import GaugeAdamW, GaugeMuon, has_triton_fp8, optimizer_state_bytes
 
 
 class TestGaugeOpt(unittest.TestCase):
@@ -98,6 +98,31 @@ class TestGaugeOpt(unittest.TestCase):
             opt_ref.step()
             opt_naive.step(custom_scales={id(p_naive): torch.full((4, 1), s, dtype=torch.float64)})
         self.assertGreater((p_ref - p_naive).abs().max().item(), 1e-4)
+
+    def test_triton_fp8_parity_and_real_1byte_storage(self):
+        if not has_triton_fp8():
+            self.skipTest("CUDA + Triton FP8 unavailable on this host")
+        for shape in ((32, 256), (16, 192), (16, 3072)):
+            torch.manual_seed(7)
+            p_pt = torch.nn.Parameter(torch.randn(shape, device="cuda", dtype=torch.bfloat16))
+            p_tr = torch.nn.Parameter(p_pt.detach().clone())
+
+            opt_pt = GaugeAdamW([p_pt], lr=1e-3, weight_decay=0.01, precision="fp8", transport=True, use_triton=False)
+            opt_tr = GaugeAdamW([p_tr], lr=1e-3, weight_decay=0.01, precision="fp8", transport=True, use_triton=True)
+
+            for step in range(25):
+                g = torch.randn(shape, device="cuda", dtype=torch.bfloat16) * (10.0 ** ((step % 5) - 2))
+                p_pt.grad = g.clone()
+                p_tr.grad = g.clone()
+                opt_pt.step()
+                opt_tr.step()
+
+            self.assertEqual(opt_tr.state[p_tr]["m_bar"].dtype, torch.float8_e4m3fn)
+            self.assertEqual(opt_tr.state[p_tr]["r_bar"].dtype, torch.float8_e4m3fn)
+            self.assertTrue(torch.isfinite(p_tr).all())
+            # bfloat16 ULP near 1.0 is ~0.0078; Triton computes p_new from fp32 clamped states while storing 1-byte fp8
+            self.assertLess((p_pt.float() - p_tr.float()).abs().max().item(), 1.5e-2)
+            self.assertLess(optimizer_state_bytes(opt_tr, "fp8"), p_tr.numel() * 3)
 
 
 if __name__ == "__main__":

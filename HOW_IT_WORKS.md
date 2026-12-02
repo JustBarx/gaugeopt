@@ -27,6 +27,6 @@ In exact arithmetic, $a_t$ cancels out **identically**—including both bias cor
 
 ## 2. Honest Limits & Failure Modes
 
-- **Quantization noise remains:** Gauge transport makes *rescaling* algebraically exact, not the low-bit rounding inside FP8/INT8/FP4. At 4-bit (`FP4 E2M1`), coarse mantissa steps still introduce quantization error—especially on $v_t$ if gradients vary by huge factors within the same block/row.
-- **Simulated storage in PyTorch:** This reference implementation uses `torch.float8_e4m3fn` / simulated INT8 / simulated FP4 cast-dequant inside standard PyTorch ops to verify math and convergence. True wall-clock speedup and real VRAM reduction require fused custom CUDA/Triton kernels that store packed `uint8`/`int8`/`fp4` tensors directly.
+- **Fused Triton FP8 vs simulated INT8/FP4:** `precision="fp8"` on CUDA uses 2-pass tiled Triton kernels (`BLOCK_C <= 256`) storing native 1-byte `torch.float8_e4m3fn` buffers (`245 MB` real state on 124M AdamW, `166 MB` on Muon). `INT8`, `FP4`, and CPU runs use unfused PyTorch cast/dequant simulation for math verification.
+- **Quantization noise remains:** Gauge transport makes *rescaling* algebraically exact, not the low-bit rounding inside FP8/INT8/FP4. At 4-bit (`FP4 E2M1`), coarse mantissa steps still degrade convergence (especially on Muon).
 - **Mild-regime tie:** When gradient magnitudes stay well within normal FP8 range without sharp scale jumps, standard dynamic block scaling already tracks closely; gauge transport shines specifically on wide dynamic-range swings, tiny $\epsilon$, and sudden spikes.

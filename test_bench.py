@@ -195,31 +195,32 @@ def run_nanogpt_benchmark() -> None:
     n_params = sum(p.numel() for p in probe.parameters())
     del probe
 
-    print(f"## 2. NanoGPT-124M Streaming Benchmark ({gpu_name}, {n_params / 1e6:.2f}M params, {steps} steps x {batch_size*seq_len} tok)")
-    print()
-    print("| Variant | Precision | Transport | State VRAM (MB) | Step Time (ms) | Val Loss (start -> end) |")
-    print("|---|---|---|---:|---:|---|")
-
     runs = [
-        ("GaugeAdamW", "fp32", True, 6e-4),
-        ("GaugeAdamW", "fp8", True, 6e-4),
-        ("GaugeAdamW", "fp8", False, 6e-4),
-        ("GaugeAdamW", "int8", True, 6e-4),
-        ("GaugeAdamW", "fp4", True, 6e-4),
-        ("GaugeMuon", "fp32", True, 2e-3),
-        ("GaugeMuon", "fp8", True, 2e-3),
-        ("GaugeMuon", "fp8", False, 2e-3),
-        ("GaugeMuon", "int8", True, 2e-3),
-        ("GaugeMuon", "fp4", True, 2e-3),
+        ("AdamW (PyTorch FP32)", "torch_fp32", True, 6e-4),
+        ("GaugeAdamW (Triton FP8)", "fp8", True, 6e-4),
+        ("GaugeAdamW (Triton FP8, no-transport)", "fp8", False, 6e-4),
+        ("GaugeAdamW (PyTorch INT8)", "int8", True, 6e-4),
+        ("GaugeAdamW (PyTorch FP4)", "fp4", True, 6e-4),
+        ("GaugeMuon (FP32)", "muon_fp32", True, 2e-3),
+        ("GaugeMuon (Triton FP8 row)", "muon_fp8", True, 2e-3),
+        ("GaugeMuon (Triton FP8 row, no-transport)", "muon_fp8", False, 2e-3),
     ]
 
-    for cls_name, prec, transport, lr in runs:
+    print(f"## 2. NanoGPT-124M Streaming Benchmark ({gpu_name}, {n_params / 1e6:.2f}M params, {steps} steps x {batch_size*seq_len} tok)")
+    print()
+    print("| Variant | Transport | Real State VRAM (MB) | Step Time (ms) | Val Loss (start -> end) |")
+    print("|---|---|---:|---:|---|")
+
+    for label, kind, transport, lr in runs:
         torch.manual_seed(123)
         torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
         model = NanoGPT124M().to(device=device, dtype=torch.bfloat16)
-        if cls_name == "GaugeAdamW":
-            opt = GaugeAdamW(model.parameters(), lr=lr, weight_decay=0.01, precision=prec, transport=transport)
-        else:
+        if kind == "torch_fp32":
+            opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
+            prec = "fp32"
+        elif kind.startswith("muon_"):
+            prec = kind.split("_")[1]
             embed_ids = {id(model.wte.weight), id(model.wpe.weight)}
             muon_p = [p for p in model.parameters() if id(p) not in embed_ids]
             adam_p = [p for p in model.parameters() if id(p) in embed_ids]
@@ -229,11 +230,31 @@ def run_nanogpt_benchmark() -> None:
                 adamw_lr=6e-4,
                 weight_decay=0.01,
                 precision=prec,
+                block_mode="row",
                 transport=transport,
             )
+        else:
+            prec = kind
+            opt = GaugeAdamW(model.parameters(), lr=lr, weight_decay=0.01, precision=prec, transport=transport)
 
         val_start = eval_val_loss(model, val_stream, batch_size, seq_len, device)
+        # Warmup 1 step so optimizer state tensors are allocated on CUDA before measuring memory
+        xw, yw = get_batch(train_stream, batch_size, seq_len, device, 99)
+        opt.zero_grad(set_to_none=True)
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+            _, lw = model(xw, yw)
+        lw.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        mem_before = torch.cuda.memory_allocated()
+        opt.step()
         torch.cuda.synchronize()
+        real_state_mb = (torch.cuda.memory_allocated() - mem_before) / (1024.0 * 1024.0)
+        if real_state_mb <= 0:
+            real_state_mb = sum(
+                sum(t.numel() * t.element_size() for t in st.values() if isinstance(t, torch.Tensor))
+                for st in opt.state.values()
+            ) / (1024.0 * 1024.0)
+
         t0 = time.perf_counter()
         for s in range(steps):
             x, y = get_batch(train_stream, batch_size, seq_len, device, 100 + s)
@@ -245,9 +266,8 @@ def run_nanogpt_benchmark() -> None:
             opt.step()
         torch.cuda.synchronize()
         ms_per_step = (time.perf_counter() - t0) * 1000.0 / steps
-        state_mb = optimizer_state_bytes(opt, prec) / (1024.0 * 1024.0)
         val_end = eval_val_loss(model, val_stream, batch_size, seq_len, device)
-        print(f"| {cls_name} | {prec.upper()} | {transport} | {state_mb:.1f} | {ms_per_step:.1f} | {val_start:.3f} -> {val_end:.3f} |")
+        print(f"| {label} | {transport} | {real_state_mb:.1f} | {ms_per_step:.1f} | {val_start:.3f} -> {val_end:.3f} |")
         del model, opt
 
 
@@ -268,17 +288,17 @@ def run_bitsandbytes_spiky_benchmark() -> None:
     seq_len = 256
     spike_steps = {20, 50, 80}
 
-    print("## 3. Spiky-Gradient Warmup-Free NanoGPT-124M vs bitsandbytes (120 steps, 50x spikes at steps 20/50/80)")
-    print()
-    print("| Variant | Step Time (ms) | Val Loss (start -> end) |")
-    print("|---|---:|---|")
-
     runs = [
         ("AdamW FP32", "fp32", 1e-3),
         ("bitsandbytes Adam8bit", "bnb", 1e-3),
-        ("GaugeAdamW FP8 (transport=True)", "gauge_fp8", 1e-3),
-        ("GaugeAdamW FP8 (transport=False)", "naive_fp8", 1e-3),
+        ("GaugeAdamW FP8 (Triton, transport=True)", "gauge_fp8", 1e-3),
+        ("GaugeAdamW FP8 (Triton, transport=False)", "naive_fp8", 1e-3),
     ]
+
+    print("## 3. Spiky-Gradient Warmup-Free NanoGPT-124M vs bitsandbytes (120 steps, 50x spikes at steps 20/50/80)")
+    print()
+    print("| Variant | Real State VRAM (MB) | Step Time (ms) | Val Loss (start -> end) |")
+    print("|---|---:|---:|---|")
 
     for label, kind, lr in runs:
         torch.manual_seed(123)
@@ -294,7 +314,16 @@ def run_bitsandbytes_spiky_benchmark() -> None:
             opt = GaugeAdamW(model.parameters(), lr=lr, weight_decay=0.01, precision="fp8", transport=False)
 
         val_start = eval_val_loss(model, val_stream, batch_size, seq_len, device)
+        xw, yw = get_batch(train_stream, batch_size, seq_len, device, 99)
+        opt.zero_grad(set_to_none=True)
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+            _, lw = model(xw, yw)
+        lw.backward()
+        mem_before = torch.cuda.memory_allocated()
+        opt.step()
         torch.cuda.synchronize()
+        state_mb = (torch.cuda.memory_allocated() - mem_before) / (1024.0 * 1024.0)
+
         t0 = time.perf_counter()
         for s in range(steps):
             x, y = get_batch(train_stream, batch_size, seq_len, device, 100 + s)
@@ -309,7 +338,7 @@ def run_bitsandbytes_spiky_benchmark() -> None:
         torch.cuda.synchronize()
         ms_per_step = (time.perf_counter() - t0) * 1000.0 / steps
         val_end = eval_val_loss(model, val_stream, batch_size, seq_len, device)
-        print(f"| {label} | {ms_per_step:.1f} | {val_start:.3f} -> {val_end:.3f} |")
+        print(f"| {label} | {state_mb:.1f} | {ms_per_step:.1f} | {val_start:.3f} -> {val_end:.3f} |")
         del model, opt
 
 

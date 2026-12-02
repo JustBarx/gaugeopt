@@ -2,7 +2,7 @@
 
 *AI-assisted with Gemini 4 Hydrogen.*
 
-Exact gauge-transported low-precision optimizer states (`GaugeAdamW` and `GaugeMuon`) in pure PyTorch.
+Exact gauge-transported low-precision optimizer states (`GaugeAdamW` and `GaugeMuon`) in PyTorch with **fused Triton FP8 CUDA kernels** (native 1-byte `float8_e4m3fn` state storage).
 
 Dynamically rescale per-row or per-matrix optimizer states across wide gradient swings (`1e-6 .. 1e6`) while preserving the **exact** underlying EMA recurrence and Adam's $\epsilon$ term.
 
@@ -12,7 +12,7 @@ Dynamically rescale per-row or per-matrix optimizer states across wide gradient 
 
 ## Quickstart
 
-Dependencies: `torch` only.
+Dependencies: `torch` (plus `triton` — preinstalled on Linux/Colab CUDA — for fused 1-byte FP8 kernels).
 
 ```python
 from gaugeopt import GaugeAdamW, GaugeMuon
