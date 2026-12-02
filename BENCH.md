@@ -1,6 +1,6 @@
 # GaugeOpt Benchmarks & Verification
 
-> **Note:** The NanoGPT-124M runs below are short (~245k-token) sanity checks on TinyShakespeare, not full pretraining runs. Always run [`test_bench.py`](test_bench.py) and [`test_gaugeopt.py`](test_gaugeopt.py) on your own model, precision format, and workload before trusting them at scale.
+> **Note (Test It Yourself):** We ran the GPU tests on a **Google Colab NVIDIA L4 (24 GB)** and the FP64/synthetic checks on **local CPU**, and the NanoGPT-124M runs **did not run for long** (`120` steps, `~246k` tokens on TinyShakespeare—not a full pretraining run). Treat these as sanity checks and **run [`test_bench.py`](test_bench.py) and [`test_gaugeopt.py`](test_gaugeopt.py) on your own hardware, model, and workload before trusting them.**
 
 Reproducible results from [`test_gaugeopt.py`](test_gaugeopt.py) and [`test_bench.py`](test_bench.py), run on **CPU** (FP64 oracle & synthetic stress test) and **NVIDIA L4 (24 GB)** via Colab CLI (NanoGPT 124M).
 
