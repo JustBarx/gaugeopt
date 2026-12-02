@@ -17,7 +17,7 @@ Dependencies: `torch` (plus `triton` — preinstalled on Linux/Colab CUDA — fo
 ```python
 from gaugeopt import GaugeAdamW, GaugeMuon
 
-# Drop-in FP8 GaugeAdamW (4x smaller optimizer state, matches FP32 convergence)
+# Drop-in FP8 GaugeAdamW (4x smaller state vs fp32 / 2x vs bf16, matches convergence)
 opt = GaugeAdamW(model.parameters(), lr=6e-4, precision="fp8", transport=True)
 
 # Or FP8 GaugeMuon for 2D hidden weights + FP8 GaugeAdamW for 1D/embeddings
