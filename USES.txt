@@ -17,6 +17,9 @@ You actually need this when:
 Do NOT use this when:
 - You have plenty of VRAM and can just run FP32 optimizer states (this saves
   memory, it does not magically improve FP32 convergence).
-- You just want off-the-shelf 8-bit Adam in production right now (use
-  bitsandbytes unless you specifically need exact recurrence transport or
-  low-bit Muon).
+- You are training on CPU / non-CUDA hardware and expect Triton FP8 speedups
+  (non-CUDA falls back to pure PyTorch).
+- Your workload is dominated by extreme 50x+ gradient spikes and you want
+  non-linear quantile 8-bit AdamW (bitsandbytes Adam8bit edged GaugeAdamW FP8
+  slightly on 50x-spike loss, 6.300 vs 6.389, though GaugeAdamW FP8 is faster
+  and GaugeOpt covers Muon where bitsandbytes does not).
